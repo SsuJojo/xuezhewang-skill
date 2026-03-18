@@ -133,20 +133,32 @@ class XuezheWangClient:
             AUTH_URL,
             data=form,
             headers={"Referer": LOGIN_URL, "Origin": BASE_URL, "Content-Type": "application/x-www-form-urlencoded"},
-            allow_redirects=True,
-            timeout=30,
+            allow_redirects=False,
+            timeout=60,
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"login failed with http {resp.status_code}")
-        # success signal from observed flow: auth cookies + post-login pages accessible
+        next_location = resp.headers.get("Location") or resp.headers.get("location")
+        if not next_location:
+            if "Wrong username or password" in resp.text:
+                raise RuntimeError("wrong username or password")
+            raise RuntimeError("login redirect missing after Auth.html")
+        for _ in range(4):
+            if next_location.startswith("http://") or next_location.startswith("https://"):
+                next_url = next_location
+            else:
+                next_url = urljoin(BASE_URL + "/", next_location.lstrip("/"))
+            follow = self.session.get(next_url, allow_redirects=False, timeout=60)
+            if follow.status_code >= 400:
+                raise RuntimeError(f"login follow redirect failed with http {follow.status_code} at {next_url}")
+            new_location = follow.headers.get("Location") or follow.headers.get("location")
+            if not new_location:
+                break
+            next_location = new_location
         cookies = self.session.cookies.get_dict()
-        if not cookies.get("TGT") and "Wrong username or password" in resp.text:
-            raise RuntimeError("wrong username or password")
-        # resolve user id from follow-up page when possible
-        try:
-            self.user_id = self._extract_user_id_from_homepage(resp.text)
-        except Exception:
-            self.user_id = None
+        if not cookies.get("TGT"):
+            raise RuntimeError("login did not produce TGT cookie")
+        self.user_id = None
         return {"ok": True, "username": self.username, "cookie_names": sorted(cookies.keys()), "user_id": self.user_id}
 
     def _extract_user_id_from_homepage(self, text: str) -> int | None:
@@ -155,7 +167,7 @@ class XuezheWangClient:
 
     def query_courses(self) -> dict[str, Any]:
         resp = self._request("GET", COURSE_LIST_URL, params={"type": 3, "_dc": int(time.time())})
-        data = json.loads(resp.text)
+        data = json.loads(resp.content.decode("utf-8", errors="replace"))
         courses = data[0] if isinstance(data, list) and data else []
         out = []
         for c in courses:
@@ -287,7 +299,8 @@ class XuezheWangClient:
         else:
             m = re.search(r'filename="?([^";]+)"?', cd)
             if m:
-                filename = m.group(1)
+                from urllib.parse import unquote
+                filename = unquote(m.group(1))
         if not filename:
             filename = f"homework-attachment-{homework_link_id}.bin"
         output_path = Path(output) if output else (SCRIPT_DIR.parent / "data" / filename)
