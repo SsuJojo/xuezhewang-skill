@@ -102,6 +102,7 @@ Observed JSON-like response is a list of uploaded submission records, for exampl
 - `isExpired`
 
 ## parser notes
+- The helper script also maintains a local structured cache file at `data/homework_cache.json` after successful course/homework fetches. Use it as a machine-readable snapshot, but still write the human-meaningful routing summary into memory files from the model side.
 - This site is HTML-first; the skill should parse HTML pages into structured JSON instead of exposing raw markup by default.
 - Use regex / stdlib parsers conservatively and preserve IDs exactly as observed.
 - For submission and replacement, reuse the same upload endpoint after resolving the `homeworkClassId` from the homework list page row.

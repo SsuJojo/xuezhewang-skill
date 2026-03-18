@@ -93,7 +93,7 @@ Follow these steps in order.
    - Do not send multiple progress updates for the same request unless the user explicitly asks for step-by-step status.
    - Do not mention script paths, cookies, machine-id material, encryption internals, or tool names in the user-facing reply unless the user explicitly asks.
 
-6. Keep secrets safe:
+7. Keep secrets safe:
    - Never reveal `XUEZHEWANG_PASSWORD`.
    - Never print the stored credentials or raw cookie jar.
    - If login fails, report the error briefly and suggest reconfiguring the account.
@@ -101,6 +101,26 @@ Follow these steps in order.
 ## Output rules
 
 - Default to concise natural Chinese.
+- Prefer a single final answer with no execution transcript.
+- If a temporary status line is needed, use only: `正在查询...`
+- Only return raw JSON when the user explicitly asks for raw output.
+- If a field is missing, say that the platform response did not include it.
+- Preserve homework ids / course ids / attachment link ids exactly as fetched.
+- When pending homework exists, actively recommend setting reminders.
+
+## Helper script
+
+Resolve the script path relative to this skill directory and use the actual file at `scripts/xuezhewang_api.py` for all current API calls. It automatically:
+- reads `XUEZHEWANG_USERNAME` and `XUEZHEWANG_PASSWORD`
+- performs the login flow by reading the login page's dynamic session key and browser-side password encryption logic
+- stores only credentials in `workspace/.env`
+- keeps runtime cookies inside the script session
+- parses HTML into structured JSON
+- uploads homework files with multipart form data
+- prints JSON
+
+See `references/api_reference.md` for endpoint details and parser notes.
+ault to concise natural Chinese.
 - Prefer a single final answer with no execution transcript.
 - If a temporary status line is needed, use only: `正在查询...`
 - Only return raw JSON when the user explicitly asks for raw output.

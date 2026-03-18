@@ -256,7 +256,15 @@ class XuezheWangClient:
         data = self.query_homeworks()
         pending = [x for x in data["homeworks"] if x.get("status") == "未提交"]
         pending.sort(key=lambda x: x.get("deadline") or "")
-        return {"course": data["course"], "pendingHomeworks": pending, "suggestReminder": bool(pending)}
+        result = {"course": data["course"], "pendingHomeworks": pending, "suggestReminder": bool(pending)}
+        save_cache({
+            "kind": "pending-homeworks",
+            "fetchedAt": int(time.time()),
+            "platform": "scholat.com",
+            "course": {"courseId": data['course'].get('courseId'), "title": data['course'].get('title')},
+            "pendingHomeworks": [{"homeworkId": x.get("homeworkId"), "title": x.get("title"), "status": x.get("status"), "deadline": x.get("deadline")} for x in pending],
+        })
+        return result
 
     def homework_detail(self, homework_id: int) -> dict[str, Any]:
         course = self.resolve_course()
