@@ -123,3 +123,8 @@ Resolve the script path relative to this skill directory and use the actual file
 - prints JSON
 
 See `references/api_reference.md` for endpoint details and parser notes.
+
+## Initial implementation scope
+
+- 询问用户账号(XUEZHEWANG_USERNAME) 密码(XUEZHEWANG_PASSWORD)，并追加到工作目录.env文件中
+- [ ] 是否已完成配置，完成则在前方复选框内打钩
