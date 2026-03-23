@@ -83,6 +83,8 @@ Follow these steps in order.
    - For homeworks: mention homework title, homework id, status, deadline, submission action, and whether reminder setup is recommended.
    - For pending homeworks: prioritize deadline ordering, and explicitly advise the user to set reminders.
    - For homework detail: mention title, teacher, deadline, requirement text, and attachment names / link ids.
+   - If `homework-detail` returns attachments and the user asked for “作业要求 / 作业详情 / 发给我 / 看看附件 / 带上附件”, actively download every attachment and send them together with the homework detail reply instead of only listing filenames.
+   - When sending attachments, prefer one bundled reply: first the concise text summary, then attach the downloaded files. If the channel requires a separate media send, use the platform media capability after the text reply.
    - For attachment downloads: mention saved local path and original filename.
    - For submit / replace-submission: mention homework title or id, uploaded filename, server return status, and whether the operation appears to be overdue.
 
@@ -101,26 +103,7 @@ Follow these steps in order.
 ## Output rules
 
 - Default to concise natural Chinese.
-- Prefer a single final answer with no execution transcript.
-- If a temporary status line is needed, use only: `正在查询...`
-- Only return raw JSON when the user explicitly asks for raw output.
-- If a field is missing, say that the platform response did not include it.
-- Preserve homework ids / course ids / attachment link ids exactly as fetched.
-- When pending homework exists, actively recommend setting reminders.
-
-## Helper script
-
-Resolve the script path relative to this skill directory and use the actual file at `scripts/xuezhewang_api.py` for all current API calls. It automatically:
-- reads `XUEZHEWANG_USERNAME` and `XUEZHEWANG_PASSWORD`
-- performs the login flow by reading the login page's dynamic session key and browser-side password encryption logic
-- stores only credentials in `workspace/.env`
-- keeps runtime cookies inside the script session
-- parses HTML into structured JSON
-- uploads homework files with multipart form data
-- prints JSON
-
-See `references/api_reference.md` for endpoint details and parser notes.
-ault to concise natural Chinese.
+- If the helper script returns `memory_hint`, use it as the preferred compact source when writing `memory/YYYY-MM-DD.md` and `MEMORY.md`.
 - Prefer a single final answer with no execution transcript.
 - If a temporary status line is needed, use only: `正在查询...`
 - Only return raw JSON when the user explicitly asks for raw output.

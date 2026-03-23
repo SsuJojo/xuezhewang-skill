@@ -12,6 +12,8 @@ from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 BASE_URL = "https://www.scholat.com"
 LOGIN_URL = f"{BASE_URL}/login.html?source=pc"
@@ -30,6 +32,19 @@ DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0 Safari/537.36",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
+DEFAULT_TIMEOUT = 30
+LOGIN_TIMEOUT = 60
+RETRYABLE_KEYWORDS = (
+    "Read timed out",
+    "ConnectTimeout",
+    "SSLEOFError",
+    "UNEXPECTED_EOF_WHILE_READING",
+    "ProxyError",
+    "Remote end closed connection without response",
+    "Max retries exceeded",
+    "Connection aborted",
+    "Connection reset",
+)
 
 
 def load_env_file(path: Path) -> None:
@@ -84,24 +99,94 @@ def extract_between(text: str, start_pat: str, end_pat: str) -> str:
     return m.group(1) if m else ""
 
 
+def save_cache(payload: dict[str, Any]) -> None:
+    cache_dir = SCRIPT_DIR.parent / "data"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "last_result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def build_memory_hint(platform: str, course: dict[str, Any], items: list[dict[str, Any]], item_label: str = "item") -> dict[str, Any]:
+    return {
+        "platform": platform,
+        "course": {"courseId": course.get("courseId"), "title": course.get("title")},
+        "items": [
+            {
+                f"{item_label}Id": x.get("homeworkId") or x.get("id"),
+                "title": x.get("title"),
+                "status": x.get("status"),
+                "deadline": x.get("deadline"),
+            }
+            for x in items
+        ],
+        "summary": f"{platform}｜{course.get('title') or ''}｜{item_label}数{len(items)}",
+    }
+
+
 class XuezheWangClient:
     def __init__(self) -> None:
         load_env_file(ENV_PATH)
         self.username = require_env("XUEZHEWANG_USERNAME")
         self.password = require_env("XUEZHEWANG_PASSWORD")
-        self.session = requests.Session()
-        self.session.headers.update(DEFAULT_HEADERS)
+        self.session = self._build_session(use_env_proxy=True)
+        self.proxy_fallback_used = False
         self.user_id: int | None = None
 
-    def _request(self, method: str, url: str, *, expect_json: bool = False, **kwargs: Any) -> Any:
-        try:
-            resp = self.session.request(method, url, timeout=30, allow_redirects=True, **kwargs)
-        except requests.RequestException as exc:
-            raise RuntimeError(f"request failed for {url}: {exc}") from exc
-        resp.raise_for_status()
-        if expect_json:
-            return resp.json()
-        return resp
+    def _build_session(self, *, use_env_proxy: bool) -> requests.Session:
+        session = requests.Session()
+        session.headers.update(DEFAULT_HEADERS)
+        session.trust_env = use_env_proxy
+        retry = Retry(
+            total=2,
+            connect=2,
+            read=2,
+            status=2,
+            backoff_factor=0.8,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=frozenset({"GET", "HEAD", "OPTIONS"}),
+            raise_on_status=False,
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        return session
+
+    def _looks_retryable(self, exc: requests.RequestException) -> bool:
+        text = repr(exc)
+        return any(keyword in text for keyword in RETRYABLE_KEYWORDS)
+
+    def _request_once(self, method: str, url: str, *, session: requests.Session, timeout: int | tuple[int, int], **kwargs: Any) -> requests.Response:
+        allow_redirects = kwargs.pop("allow_redirects", True)
+        return session.request(method, url, timeout=timeout, allow_redirects=allow_redirects, **kwargs)
+
+    def _request(self, method: str, url: str, *, expect_json: bool = False, timeout: int | tuple[int, int] = DEFAULT_TIMEOUT, **kwargs: Any) -> Any:
+        last_exc: requests.RequestException | None = None
+        sessions = [self.session]
+        if self.session.trust_env:
+            sessions.append(self._build_session(use_env_proxy=False))
+
+        for idx, session in enumerate(sessions):
+            for attempt in range(3):
+                try:
+                    resp = self._request_once(method, url, session=session, timeout=timeout, **kwargs)
+                    resp.raise_for_status()
+                    if idx == 1:
+                        self.session = session
+                        self.proxy_fallback_used = True
+                    if expect_json:
+                        return resp.json()
+                    return resp
+                except requests.RequestException as exc:
+                    last_exc = exc
+                    if not self._looks_retryable(exc):
+                        break
+                    if idx == 1:
+                        self.proxy_fallback_used = True
+                    if attempt < 2:
+                        time.sleep(1.2 * (attempt + 1))
+                        continue
+                    break
+
+        raise RuntimeError(f"request failed for {url}: {last_exc}") from last_exc
 
     def _encrypt_password(self, session_value: str) -> str:
         result = subprocess.run(
@@ -116,7 +201,7 @@ class XuezheWangClient:
         return result.stdout.strip()
 
     def login(self) -> dict[str, Any]:
-        page = self._request("GET", LOGIN_URL).text
+        page = self._request("GET", LOGIN_URL, timeout=LOGIN_TIMEOUT).text
         m = re.search(r'var\s+session_value\s*=\s*"([0-9A-F]+)"', page)
         if not m:
             raise RuntimeError("could not find login session_value on the login page")
@@ -129,28 +214,27 @@ class XuezheWangClient:
             "j_passdec": encrypted,
             "j_service": "",
         }
-        resp = self.session.post(
+        resp = self._request(
+            "POST",
             AUTH_URL,
             data=form,
             headers={"Referer": LOGIN_URL, "Origin": BASE_URL, "Content-Type": "application/x-www-form-urlencoded"},
             allow_redirects=False,
-            timeout=60,
+            timeout=LOGIN_TIMEOUT,
         )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"login failed with http {resp.status_code}")
         next_location = resp.headers.get("Location") or resp.headers.get("location")
         if not next_location:
             if "Wrong username or password" in resp.text:
                 raise RuntimeError("wrong username or password")
+            if re.search(r'登录失败|验证码|error', resp.text, re.I):
+                raise RuntimeError("login did not return redirect after Auth.html")
             raise RuntimeError("login redirect missing after Auth.html")
-        for _ in range(4):
+        for _ in range(6):
             if next_location.startswith("http://") or next_location.startswith("https://"):
                 next_url = next_location
             else:
                 next_url = urljoin(BASE_URL + "/", next_location.lstrip("/"))
-            follow = self.session.get(next_url, allow_redirects=False, timeout=60)
-            if follow.status_code >= 400:
-                raise RuntimeError(f"login follow redirect failed with http {follow.status_code} at {next_url}")
+            follow = self._request("GET", next_url, allow_redirects=False, timeout=LOGIN_TIMEOUT)
             new_location = follow.headers.get("Location") or follow.headers.get("location")
             if not new_location:
                 break
@@ -159,7 +243,7 @@ class XuezheWangClient:
         if not cookies.get("TGT"):
             raise RuntimeError("login did not produce TGT cookie")
         self.user_id = None
-        return {"ok": True, "username": self.username, "cookie_names": sorted(cookies.keys()), "user_id": self.user_id}
+        return {"ok": True, "username": self.username, "cookie_names": sorted(cookies.keys()), "user_id": self.user_id, "proxyFallbackUsed": self.proxy_fallback_used}
 
     def _extract_user_id_from_homepage(self, text: str) -> int | None:
         m = re.search(r'acc_id=(\d+)', text)
@@ -179,7 +263,10 @@ class XuezheWangClient:
                 "urlSlug": c.get("url"),
                 "raw": c,
             })
-        return {"courses": out}
+        result = {"courses": out}
+        save_cache({"kind": "courses", "fetchedAt": int(time.time()), "platform": "scholat.com", "courses": [{"courseId": c.get("courseId"), "title": c.get("title"), "teacher": c.get("teacher"), "school": c.get("school")} for c in out]})
+        result["memory_hint"] = {"platform": "学者网/scholat.com", "courses": [{"courseId": c.get("courseId"), "title": c.get("title"), "teacher": c.get("teacher")} for c in out], "summary": f"学者网/scholat.com｜课程数{len(out)}"}
+        return result
 
     def resolve_course(self) -> dict[str, Any]:
         env_id = os.environ.get("XUEZHEWANG_COURSE_ID", "").strip()
@@ -264,6 +351,7 @@ class XuezheWangClient:
             "course": {"courseId": data['course'].get('courseId'), "title": data['course'].get('title')},
             "pendingHomeworks": [{"homeworkId": x.get("homeworkId"), "title": x.get("title"), "status": x.get("status"), "deadline": x.get("deadline")} for x in pending],
         })
+        result["memory_hint"] = build_memory_hint("学者网/scholat.com", data["course"], pending, item_label="homework")
         return result
 
     def homework_detail(self, homework_id: int) -> dict[str, Any]:
@@ -326,16 +414,38 @@ class XuezheWangClient:
     def _ensure_user_id(self) -> int:
         if self.user_id:
             return self.user_id
-        resp = self._request("GET", f"{BASE_URL}/Phomepage.html")
-        uid = self._extract_user_id_from_homepage(resp.text)
-        if uid:
-            self.user_id = uid
-            return uid
-        # fallback from homework upload HAR sample patterns in pages
-        m = re.search(r'id="studentId"\s+value="(\d+)"', resp.text)
-        if m:
-            self.user_id = int(m.group(1))
-            return self.user_id
+
+        pages_to_try: list[str] = [f"{BASE_URL}/Phomepage.html"]
+        try:
+            course = self.resolve_course()
+            course_id = int(course["courseId"])
+            pages_to_try.extend([
+                HOMEWORK_LIST_URL + f"?courseId={course_id}",
+                HOMEWORK_LIST_URL + f"?courseId={course_id}&flag=1",
+                HOMEWORK_LIST_URL + f"?courseId={course_id}&flag=2",
+            ])
+        except Exception:
+            pass
+
+        patterns = [
+            r'id=["\']studentId["\']\s+value=["\'](\d+)["\']',
+            r'value=["\'](\d+)["\']\s+id=["\']studentId["\']',
+            r'studentId\s*[:=]\s*["\']?(\d+)',
+        ]
+
+        for url in pages_to_try:
+            resp = self._request("GET", url)
+            text = resp.text
+            uid = self._extract_user_id_from_homepage(text)
+            if uid:
+                self.user_id = uid
+                return uid
+            for pat in patterns:
+                m = re.search(pat, text, re.I)
+                if m:
+                    self.user_id = int(m.group(1))
+                    return self.user_id
+
         raise RuntimeError("could not resolve student/user id after login")
 
     def upload_homework(self, homework_id: int, file_path: str) -> dict[str, Any]:
