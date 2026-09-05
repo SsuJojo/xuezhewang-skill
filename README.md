@@ -1,14 +1,67 @@
-# xuezhewang-apis
+# xuezhewang-skill
 
-这是一个 OpenClaw Skill，用于把学者网（scholat.com）课程作业流程封装为可调用技能，支持课程、作业、附件与提交相关场景。
+一个面向 **学者网（scholat.com）学生课程 / 作业流程** 的 OpenClaw Skill，把原本需要在网页里逐层点击的操作封装成可由 Agent 调用的确定性能力。
+
+## 能做什么
+
+- 查询当前账号的课程列表
+- 查询课程全部作业
+- 只列出尚未提交的作业
+- 查看作业要求、截止时间和附件
+- 下载作业附件
+- 提交作业文件
+- 替换已经提交的文件
+- 在发现待交作业时给出提醒建议
+
+仓库中的 `scripts/xuezhewang_api.py` 负责实际网站交互，Agent 主要负责意图识别、参数解析与结果总结。
 
 ## 安装
 
-非常简单，你只需将以下消息发送给 OpenClaw：
+将仓库安装为 `xuezhewang-apis` Skill：
 
-```markdown
-# 请安装学者网 skill
-1. 从 `https://github.com/SsuJojo/xuezhewang-skill.git` 克隆仓库到工作目录的 `skills/` 并更名为 `xuezhewang-apis`
-2. 将其作为 **skill** 加载
-3. 执行 **Core capabilities** / **Workflow** 中的指令并标记为已配置
+```text
+https://github.com/SsuJojo/xuezhewang-skill.git
 ```
+
+仓库结构：
+
+```text
+xuezhewang-skill/
+├── SKILL.md
+├── scripts/
+│   └── xuezhewang_api.py
+└── references/
+```
+
+`SKILL.md` 是完整的能力说明与执行规则。
+
+## 典型请求
+
+- 帮我看看学者网有哪些课程
+- 列一下还没交的作业，按截止时间排序
+- 看看这个作业具体要求和附件
+- 把附件下载下来
+- 提交这个文件作为作业
+- 用新文件替换我之前交的版本
+
+## 凭据处理
+
+Skill 支持通过环境配置保存学者网账号信息，并要求：
+
+- 不在用户可见回复里回显密码
+- 不把 cookie / 密码等敏感内容作为普通输出
+- 课程 ID 与作业 ID 运行时动态解析，不硬编码到 Skill 中
+
+请自行保护运行环境中的 `.env` 和账号凭据。
+
+## 写操作说明
+
+`submit` 与 `replace-submission` 会真实修改学者网上的提交状态。使用这两个能力前，应确保目标课程、作业 ID 和文件均来自当前用户的明确请求。
+
+本项目只负责自动化已有课程平台操作，不生成作业内容，也不替代课程本身的学习与完成过程。
+
+## 项目状态
+
+**Working Skill / 可实际调用。**
+
+当前课程查询、待交作业、详情、附件下载、提交与替换提交等核心流程均已经在 Skill 定义中形成完整调用路径。
